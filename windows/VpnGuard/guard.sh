@@ -1,5 +1,6 @@
 #!/bin/bash
 set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 file=/usr/local/sbin/teamlead-vpn
 unit=/etc/systemd/system/teamlead-vpn.service
 case "$1" in
@@ -13,7 +14,13 @@ off)
     if grep -qs "ExecStart=$file " "$unit"; then rm -f "$unit"; fi
     systemctl daemon-reload
     exit ;;
-status) systemctl is-enabled teamlead-vpn.service; nft list table inet teamlead_vpn; exit ;;
+status)
+    if [[ ! -e $unit ]]; then echo "Ubuntu guard service not installed"; else
+        systemctl is-enabled teamlead-vpn.service || true
+        systemctl is-active teamlead-vpn.service || true
+    fi
+    nft list table inet teamlead_vpn || echo "Ubuntu guard table unavailable"
+    exit ;;
 check|on|run) ;;
 *) exit 2 ;;
 esac
@@ -53,6 +60,8 @@ if [[ $1 == run ]]; then
         sleep 2
     done
 fi
+[[ $(cat /proc/1/comm) == systemd ]] || { echo "WSL requires systemd"; exit 1; }
+[[ $(/usr/bin/wslinfo --networking-mode) == mirrored ]] || { echo "WSL requires mirrored networking"; exit 1; }
 dev=$(detect)
 [[ $dev =~ ^eth[0-9]+$ ]] || { echo 'No unique mirrored tunnel with this address'; exit 1; }
 ip route get 1.1.1.1 | grep -q "dev $dev " || exit 1
@@ -61,6 +70,7 @@ apply '' -c
 echo "WSL $dev rules validated"
 [[ $1 == on ]] || exit 0
 [[ ! -e $file && ! -e $unit ]] || exit 1
+if nft list table inet teamlead_vpn >/dev/null 2>&1; then echo "Guard table already exists"; exit 1; fi
 trap 'bash "$0" off' ERR
 install -m 755 "$0" "$file"
 cat > "$unit" <<UNIT

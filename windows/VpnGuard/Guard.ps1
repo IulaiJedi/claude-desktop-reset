@@ -1,11 +1,14 @@
 param([ValidateSet('Check','On','Off','Status')][string]$Mode='Check',
-      [ValidateRange(1,65535)][int]$ServerPort, [switch]$WslOnly)
+      [ValidateRange(1,65535)][int]$ServerPort, [switch]$WslOnly,
+      [switch]$WindowsOnly, [ipaddress]$ServerAddress, [switch]$PassThru)
 $ErrorActionPreference='Stop'
+if ($WindowsOnly -and $WslOnly) { throw 'Choose one scope' }
 $group='Teamlead-Amnezia-Guard-v1'
 $aliasName='AmneziaVPN'
 $distro='Ubuntu-24.04'
 $scriptPath=Join-Path $PSScriptRoot 'guard.sh'
 function Invoke-Ubuntu([string]$action) {
+    if ($WindowsOnly) { return }
     $linuxPath = wsl.exe -d $distro -e wslpath -u "$scriptPath"
     if ($LASTEXITCODE -ne 0) { throw 'Cannot locate guard.sh' }
     wsl.exe -d $distro -u root -e bash "$linuxPath" $action "$vpnIP"
@@ -25,7 +28,14 @@ if ($Mode -eq 'Off') {
     return
 }
 if ($Mode -eq 'Status') {
-    Get-NetFirewallRule -Group $group -PolicyStore ActiveStore -ErrorAction SilentlyContinue | Format-Table DisplayName,Enabled,Action
+    if (!$WslOnly) {
+        foreach ($store in 'ActiveStore','PersistentStore') {
+            $count=@(Get-NetFirewallRule -PolicyStore $store | Where-Object {
+                $_.Group -eq $group -and $_.Enabled -eq 'True' -and $_.Action -eq 'Block' -and $_.Direction -eq 'Outbound'
+            }).Count
+            Write-Host "$store - $count/7 outbound block rules"
+        }
+    }
     Invoke-Ubuntu status
     return
 }
@@ -34,7 +44,7 @@ if ($nic.Status -ne 'Up' -or $nic.InterfaceDescription -notlike '*WireGuard*') {
 $vpnIP=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -PrefixLength 32 | Select-Object -ExpandProperty IPAddress)
 if ($vpnIP.Count -ne 1) { throw 'Expected a single tunnel IPv4 address' }
 $vpnIP=$vpnIP[0]
-Invoke-Ubuntu check
+Invoke-Ubuntu check | Out-Host
 if ($WslOnly) {
     if ($Mode -eq 'On') { Invoke-Ubuntu on }
     return
@@ -88,11 +98,14 @@ if ($Mode -eq 'Check') {
     foreach ($rule in $rules) {
         New-NetFirewallRule -DisplayName $group -Group $group -Direction Outbound -Action Block -PolicyStore PersistentStore @rule -WhatIf | Out-Null
     }
+    if ($PassThru) { return $server }
     Write-Host 'Preflight only. No changes.'
     return
 }
-if (Get-NetFirewallRule -PolicyStore PersistentStore -Group $group -ErrorAction SilentlyContinue) { throw 'Already installed. Use Status or Off.' }
-if ((Read-Host "Confirm this is your VPN server by entering its IP") -ne $server) { throw 'Cancelled' }
+if (Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object Group -eq $group) { throw 'Already installed. Use Status or Off.' }
+if ($ServerAddress) {
+    if ($ServerAddress.IPAddressToString -ne $server) { throw 'VPN endpoint does not match the host route' }
+} elseif ((Read-Host "Confirm this is your VPN server by entering its IP") -ne $server) { throw 'Cancelled' }
 $i=0
 try {
     foreach ($rule in $rules) {
