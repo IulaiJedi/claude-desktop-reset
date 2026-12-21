@@ -16,6 +16,7 @@ ClaudeReset знает, где что лежит, показывает всё д
 |---|---|---|
 | **ClaudeReset** | Windows 10/11 | Аудит, резервная копия и сброс Claude Desktop по уровням; чистка «без следов входа» |
 | **Claude Traffic Control** | Windows (и WSL через Windows) | Меньше необязательной телеметрии — Claude Code работает как прежде |
+| **[VPN Guard (экспериментальный)](windows/VpnGuard/README.md)** | Windows 11 и Ubuntu 24.04 в WSL2 mirrored | Блокирует прямой выход в интернет при отключении AmneziaVPN. Включается отдельно |
 | **ClaudeReset для Ubuntu** | Ubuntu и WSL | То же, что ClaudeReset, для Claude Desktop на Linux и Claude Code в Ubuntu |
 
 macOS — в планах.
