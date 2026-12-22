@@ -27,7 +27,7 @@ esac
 addr=$2
 [[ $addr =~ ^[0-9]+(\.[0-9]+){3}$ ]] || exit 2
 detect() {
-    ip -o -4 addr show | awk -v a="$addr/32" '$4==a && $2~/^eth[0-9]+$/ {print $2}'
+    ip -o -4 addr show | awk -v a="$addr" 'index($4,a"/")==1 && $2~/^eth[0-9]+$/ {print $2}'
 }
 apply() {
     local dev=$1 allow=''
@@ -41,6 +41,7 @@ table inet teamlead_vpn {
  chain egress {
   type filter hook postrouting priority 110; policy drop;
   oifname "lo" accept
+  oifname "loopback0" ip saddr 127.0.0.1 ip daddr 127.0.0.1 accept
   oifname "tailscale0" ip daddr 100.100.100.100 meta l4proto { tcp, udp } th dport 53 accept
   $allow
   counter drop

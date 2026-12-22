@@ -7,7 +7,7 @@ function Save-Recovery([bool]$WindowsOnly) {
         New-Item -ItemType Directory -Path $dir | Out-Null
     }
     if ((Get-Item -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Invalid recovery path' }
-    foreach ($name in 'Restore.cmd','Restore.ps1','Guard.ps1','guard.sh') {
+    foreach ($name in 'Restore.cmd','Restore.ps1','Guard.ps1','guard.sh','Tunnel.ps1') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $name) -Destination $dir -Force
     }
     $scope=if ($WindowsOnly) { 'Windows' } else { 'Both' }
@@ -16,7 +16,7 @@ function Save-Recovery([bool]$WindowsOnly) {
 }
 function Get-Endpoint([string]$value) {
     if ($value.Trim() -notmatch '^((?:[0-9]{1,3}\.){3}[0-9]{1,3}):([1-9][0-9]{0,4})$') {
-        throw 'Введите только IPv4 и UDP-порт через двоеточие.'
+        throw 'Введите только IPv4 и порт через двоеточие.'
     }
     $address=$Matches[1]
     $port=[int]$Matches[2]
@@ -41,8 +41,11 @@ function Install-Protection([bool]$WindowsOnly) {
         throw 'Правила уже установлены. Проверьте состояние или снимите защиту перед переустановкой.'
     }
     $server=& $guard Check -WindowsOnly:$WindowsOnly -PassThru
+    $transport=Read-Host 'Транспорт сервера: Enter = UDP (WireGuard, AmneziaWG), TCP = TCP-туннель'
+    if (!$transport) { $transport='UDP' }
+    if ($transport -notin 'UDP','TCP') { throw 'Нужен один транспорт UDP или TCP.' }
     $value=$null
-    if ((Read-Host 'Найти Endpoint в файлах .vpn и .conf папки Downloads локально? [Y/N]') -eq 'Y') {
+    if ($transport -eq 'UDP' -and (Read-Host 'Найти Endpoint в файлах .vpn и .conf папки Downloads локально? [Y/N]') -eq 'Y') {
         $value=Find-GuardEndpoint $server (Join-Path $env:USERPROFILE 'Downloads')
     }
     if (!$value) {
@@ -57,13 +60,13 @@ function Install-Protection([bool]$WindowsOnly) {
     }
     $endpoint=Get-Endpoint $value
     if ($endpoint.ServerAddress.IPAddressToString -ne $server) { throw 'Адрес сервера не совпал с активным маршрутом.' }
-    Write-Host "Сверьте с настройками Amnezia — $value"
+    Write-Host "Сверьте с настройками вашего клиента — $value"
     Write-Host 'Без VPN интернет будет заблокирован даже после перезагрузки. Возможна потеря локальной сети и удалённого доступа.'
     Write-Host 'Установка проверит HTTPS через example.com до и после включения. При ошибке второй проверки защита будет снята.'
     if ((Read-Host 'Для установки на этом ПК введите ON') -cne 'ON') { return }
     Test-Https $WindowsOnly
     Save-Recovery $WindowsOnly
-    & $guard On -WindowsOnly:$WindowsOnly @endpoint
+    & $guard On -WindowsOnly:$WindowsOnly -Transport $transport @endpoint
     try {
         Start-Sleep -Seconds 2
         Test-Https $WindowsOnly
@@ -85,7 +88,7 @@ if (!$admin.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
 }
 Set-Location -LiteralPath "$env:SystemRoot\System32"
 while ($true) {
-    Write-Host "`nVPN Guard | AmneziaVPN | Windows 11"
+    Write-Host "`nVPN Guard | Windows 11 | WireGuard, AmneziaWG, TUN"
     Write-Host '1  Проверить совместимость без установки'
     Write-Host '2  Установить защиту'
     Write-Host '3  Показать состояние'

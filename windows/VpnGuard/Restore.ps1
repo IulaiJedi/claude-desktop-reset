@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 try {
     if ((Read-Host 'Remove VPN Guard and allow direct traffic? Type OFF') -cne 'OFF') { return }
     $scope=(Get-Content -LiteralPath "$PSScriptRoot\scope.txt" -Raw).Trim()

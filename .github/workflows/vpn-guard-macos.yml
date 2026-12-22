@@ -1,0 +1,28 @@
+name: VPN Guard macOS syntax
+on:
+  push:
+    paths:
+      - 'macos/**'
+      - '.github/workflows/vpn-guard-macos.yml'
+permissions:
+  contents: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test rules and recovery with a mock
+        run: /bin/bash macos/test.sh
+      - name: Parse only, never load rules
+        shell: /bin/bash {0}
+        run: |
+          set -eu
+          source macos/guard.sh
+          rules utun3 192.0.2.10:51820 > "$RUNNER_TEMP/guard.pf"
+          sudo /sbin/pfctl -n -a "$anchor" -f "$RUNNER_TEMP/guard.pf"
+          cp /etc/pf.conf "$RUNNER_TEMP/root.pf"
+          printf '\nanchor "%s"\n' "$anchor" >> "$RUNNER_TEMP/root.pf"
+          sudo /sbin/pfctl -n -f "$RUNNER_TEMP/root.pf"

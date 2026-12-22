@@ -1,4 +1,4 @@
-$ErrorActionPreference='Stop'
+﻿$ErrorActionPreference='Stop'
 $windows=Split-Path $PSScriptRoot -Parent
 $guard=Join-Path $windows VpnGuard
 foreach ($file in @("$windows\Start.ps1") + @(Get-ChildItem -LiteralPath $guard -Filter '*.ps1' | ForEach-Object FullName)) {
@@ -7,6 +7,20 @@ foreach ($file in @("$windows\Start.ps1") + @(Get-ChildItem -LiteralPath $guard 
     if ($errors) { throw "$file $errors" }
 }
 . "$guard\Setup.ps1"
+. "$guard\Tunnel.ps1"
+foreach ($kind in 'WireGuard Tunnel','AmneziaWG','Wintun Userspace Tunnel','Happ TUN') {
+    $nic=[pscustomobject]@{ifIndex=23;Name='Custom';InterfaceDescription=$kind;HardwareInterface=$false;Status='Up'}
+    if ((Select-GuardTunnel @($nic) @(23,23)).Name -ne 'Custom') { throw 'adapter' }
+}
+foreach ($case in @(@(23,12),@(12,12))) {
+    $blocked=$false
+    try { Select-GuardTunnel @($nic) $case | Out-Null } catch { $blocked=$true }
+    if (!$blocked) { throw 'Allowed non-tunnel route' }
+}
+$nic.HardwareInterface=$true
+$blocked=$false
+try { Select-GuardTunnel @($nic) @(23,23) | Out-Null } catch { $blocked=$true }
+if (!$blocked) { throw 'Accepted physical NIC' }
 $dir=Join-Path $env:TEMP ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $dir | Out-Null
 try {

@@ -1,10 +1,11 @@
-param([ValidateSet('Check','On','Off','Status')][string]$Mode='Check',
+﻿param([ValidateSet('Check','On','Off','Status')][string]$Mode='Check',
       [ValidateRange(1,65535)][int]$ServerPort, [switch]$WslOnly,
-      [switch]$WindowsOnly, [ipaddress]$ServerAddress, [switch]$PassThru)
+      [switch]$WindowsOnly, [ipaddress]$ServerAddress, [switch]$PassThru,
+      [ValidateSet('UDP','TCP')][string]$Transport='UDP')
 $ErrorActionPreference='Stop'
 if ($WindowsOnly -and $WslOnly) { throw 'Choose one scope' }
 $group='Teamlead-Amnezia-Guard-v1'
-$aliasName='AmneziaVPN'
+
 $distro='Ubuntu-24.04'
 $scriptPath=Join-Path $PSScriptRoot 'guard.sh'
 function Invoke-Ubuntu([string]$action) {
@@ -39,9 +40,10 @@ if ($Mode -eq 'Status') {
     Invoke-Ubuntu status
     return
 }
-$nic=Get-NetAdapter -Name $aliasName
-if ($nic.Status -ne 'Up' -or $nic.InterfaceDescription -notlike '*WireGuard*') { throw 'Connect Amnezia WireGuard first' }
-$vpnIP=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 -PrefixLength 32 | Select-Object -ExpandProperty IPAddress)
+. "$PSScriptRoot\Tunnel.ps1"
+$nic=Get-GuardTunnel
+$aliasName=$nic.Name
+$vpnIP=@(Get-NetIPAddress -InterfaceIndex $nic.ifIndex -AddressFamily IPv4 | Select-Object -ExpandProperty IPAddress)
 if ($vpnIP.Count -ne 1) { throw 'Expected a single tunnel IPv4 address' }
 $vpnIP=$vpnIP[0]
 Invoke-Ubuntu check | Out-Host
@@ -53,8 +55,16 @@ if (Get-NetFirewallProfile -PolicyStore ActiveStore | Where-Object { $_.Enabled 
 $hostsFound=@(Get-NetRoute -AddressFamily IPv4 | Where-Object {
     $_.DestinationPrefix -like '*/32' -and $_.NextHop -ne '0.0.0.0' -and $_.InterfaceIndex -ne $nic.ifIndex
 } | ForEach-Object { $_.DestinationPrefix.Split('/')[0] } | Sort-Object -Unique)
-if ($hostsFound.Count -ne 1) { throw 'Cannot identify a unique VPN server route' }
-$server=$hostsFound[0]
+if ($ServerAddress) {
+    $server=$ServerAddress.IPAddressToString
+    if ($server -notin $hostsFound) { throw 'No dedicated route to this server outside the tunnel' }
+} elseif ($hostsFound.Count -eq 1) {
+    $server=$hostsFound[0]
+} else { throw 'Cannot identify a unique VPN server route. Supply -ServerAddress and verify the host route.' }
+$peerRoute=@(Find-NetRoute -RemoteIPAddress $server | Where-Object { $_.DestinationPrefix })
+if ($peerRoute.Count -ne 1 -or $peerRoute[0].InterfaceIndex -notin @(Get-NetAdapter -Physical | Select-Object -ExpandProperty ifIndex)) {
+    throw 'The server route must use a physical uplink.'
+}
 function ConvertTo-Number([string]$ip) {
     $b=([ipaddress]$ip).GetAddressBytes()
     [array]::Reverse($b)
@@ -79,21 +89,22 @@ $outside=@(Get-Ranges $vpnIP)
 $targets=@(Get-Ranges $server)
 $uplinks=@(Get-NetAdapter -Physical | Where-Object { $_.ifIndex -ne $nic.ifIndex } | Select-Object -ExpandProperty Name)
 if (!$uplinks.Count) { throw 'No physical uplinks found' }
-if (!$ServerPort -and $Mode -eq 'On') { throw 'Supply -ServerPort with the WireGuard UDP port' }
+if (!$ServerPort -and $Mode -eq 'On') { throw 'Supply the tunnel server port' }
 if (!$ServerPort) { $ServerPort=51820; Write-Host 'Using example port 51820 for WhatIf only' }
 $otherPorts=@()
 if ($ServerPort -gt 2) { $otherPorts+="1-$($ServerPort-1)" } elseif ($ServerPort -eq 2) { $otherPorts+='1' }
 if ($ServerPort -lt 65534) { $otherPorts+="$($ServerPort+1)-65535" } elseif ($ServerPort -eq 65534) { $otherPorts+='65535' }
+$otherProtocol=if ($Transport -eq 'UDP') { 'TCP' } else { 'UDP' }
 $rules=@(
-    @{LocalAddress=$outside;RemoteAddress=$server;Protocol='UDP';RemotePort=$otherPorts},
-    @{InterfaceAlias=$uplinks;RemoteAddress=$server;Protocol='UDP';RemotePort=$otherPorts},
+    @{LocalAddress=$outside;RemoteAddress=$server;Protocol=$Transport;RemotePort=$otherPorts},
+    @{InterfaceAlias=$uplinks;RemoteAddress=$server;Protocol=$Transport;RemotePort=$otherPorts},
     @{InterfaceAlias=$uplinks;RemoteAddress=$targets},
-    @{InterfaceAlias=$uplinks;RemoteAddress=$server;Protocol='TCP'},
+    @{InterfaceAlias=$uplinks;RemoteAddress=$server;Protocol=$otherProtocol},
     @{LocalAddress=$outside;RemoteAddress=$targets},
-    @{LocalAddress=$outside;RemoteAddress=$server;Protocol='TCP'},
+    @{LocalAddress=$outside;RemoteAddress=$server;Protocol=$otherProtocol},
     @{RemoteAddress='::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff'}
 )
-Write-Host "Tunnel $aliasName ($vpnIP). Only external host route (verify VPN server): $server"
+Write-Host "Tunnel $aliasName ($vpnIP), $Transport. Only external host route (verify VPN server): $server"
 if ($Mode -eq 'Check') {
     foreach ($rule in $rules) {
         New-NetFirewallRule -DisplayName $group -Group $group -Direction Outbound -Action Block -PolicyStore PersistentStore @rule -WhatIf | Out-Null
@@ -103,9 +114,7 @@ if ($Mode -eq 'Check') {
     return
 }
 if (Get-NetFirewallRule -PolicyStore PersistentStore | Where-Object Group -eq $group) { throw 'Already installed. Use Status or Off.' }
-if ($ServerAddress) {
-    if ($ServerAddress.IPAddressToString -ne $server) { throw 'VPN endpoint does not match the host route' }
-} elseif ((Read-Host "Confirm this is your VPN server by entering its IP") -ne $server) { throw 'Cancelled' }
+if (!$ServerAddress -and (Read-Host "Confirm this is your VPN server by entering its IP") -ne $server) { throw 'Cancelled' }
 $i=0
 try {
     foreach ($rule in $rules) {

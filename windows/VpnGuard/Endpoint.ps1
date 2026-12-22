@@ -1,4 +1,4 @@
-# Accept only literal IPv4 endpoints. Never print configuration contents.
+﻿# Accept only literal IPv4 endpoints. Never print configuration contents.
 function Read-GuardEndpoints([IO.FileInfo]$File) {
     if ($File.Length -gt 1MB -or $File.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
     try {
