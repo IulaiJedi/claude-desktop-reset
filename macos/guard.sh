@@ -33,15 +33,40 @@ pass out quick inet proto udp from any to ${endpoint%:*} port ${endpoint##*:} no
 block drop out quick all
 RULES
 }
+check_rules() {
+    local sample result
+    sample=$(rules "$1" 192.0.2.10:51820) || return 1
+    # Feed the exact production template to PF in parse-only mode.
+    if result=$(pfctl -n -a "$anchor" -f - <<< "$sample" 2>&1); then return 0; fi
+    if [[ $EUID -ne 0 && ( $result == *"Permission denied"* || $result == *"Operation not permitted"* || $result == *"must be root"* ) ]]; then
+        echo 'macOS требует права для проверки синтаксиса PF. Правила загружены не будут.'
+        sudo pfctl -n -a "$anchor" -f - <<< "$sample" && return 0
+    else
+        printf '%s\n' "$result" >&2
+    fi
+    return 1
+}
 diagnose() {
     echo "macOS $(sw_vers -productVersion), $(uname -m)"
     local nic
-    nic=$(tunnel) || { echo 'Два проверочных маршрута не ведут в один utun. Проверьте WireGuard и AllowedIPs.'; return 1; }
-    echo "Маршруты IPv4 идут через $nic. Это не доказывает, что выбран именно WireGuard."
-    if pfctl -sr 2>/dev/null | grep -q "^anchor \"$anchor\""; then
-        echo 'Точка подключения PF обнаружена.'
+    nic=$(tunnel) || { echo 'Проверка остановлена. Подключите один VPN для всего IPv4. Системный прокси не подходит.'; return 1; }
+    echo "Оба маршрута IPv4 идут через $nic."
+    check_rules "$nic" || { echo 'Проверка PF не пройдена. Настройки не изменены.'; return 1; }
+    echo 'Проверка пройдена. Синтаксис PF принят. Настройки не изменены.'
+    echo 'Это проверка совместимости. Блокировка трафика не проверялась.'
+}
+wizard() {
+    local active
+    diagnose || return 1
+    [[ ! -d $state ]] || fail 'Тест уже запущен или не завершился. Выберите пункт 3.'
+    active=$(pfctl -sr) || fail 'Не удалось прочитать состояние PF.'
+    if grep -Fq "anchor \"$anchor\"" <<< "$active"; then
+        trial
+    elif [[ -e $backup ]] || grep -Fq "$anchor" "$conf"; then
+        fail 'Группа PF ещё не активна. Перезагрузите Mac. Если это уже сделано, выберите пункт 5 для отката.'
     else
-        echo 'Точка подключения PF не подтверждена. Проверка без sudo не всегда видит правила.'
+        echo 'Первая подготовка потребует перезагрузки. После неё снова подключите VPN и выберите пункт 2.'
+        prepare_anchor prepare
     fi
 }
 release_guard() {
@@ -57,6 +82,44 @@ release_guard() {
     rmdir "$state"
     echo 'Пробный режим завершён. Прямой выход снова возможен.'
 }
+probe() {
+    local target='https://1.1.1.1/' code
+    if [[ $1 == 6 ]]; then target='https://[2606:4700:4700::1111]/'; fi
+    code=$(curl -q --noproxy '*' -"$1" -s -I -o /dev/null -w '%{http_code}' --max-time 4 "$target" 2>/dev/null) || return 1
+    [[ $code =~ ^[1-5][0-9][0-9]$ ]]
+}
+wait_step() {
+    local remaining=$((deadline - SECONDS - 10)) answer
+    (( remaining > 0 )) || return 1
+    read -r -t "$remaining" answer || return 1
+    [[ $answer == 1 ]]
+}
+test_connection() {
+    local deadline=$((SECONDS + 180)) current
+    if ! probe 4; then
+        echo 'С VPN нет ответа IPv4. Проверка остановлена, включите WireGuard.'
+        return 0
+    fi
+    echo 'С VPN получен ответ. Отключите WireGuard, затем введите 1 и нажмите Enter. Пустой Enter завершает тест.'
+    wait_step || return 0
+    current=$(tunnel) || current=''
+    if [[ -n $current ]]; then
+        echo 'Маршруты всё ещё ведут в туннель. Проверка обрыва не состоялась.'
+    elif probe 4 || probe 6; then
+        echo 'ПРОВАЛ. При отключённом VPN получен HTTP-ответ. Немедленно подключите VPN.'
+    else
+        echo 'Оба запроса без VPN остались без HTTP-ответа. Это не исключает других утечек.'
+    fi
+    echo 'Снова подключите WireGuard, затем введите 1 и нажмите Enter для проверки восстановления.'
+    if wait_step; then
+        current=$(tunnel) || current=''
+        if [[ $current == "$nic" ]] && probe 4; then
+            echo 'Связь через прежний туннель восстановлена.'
+        else
+            echo 'Проверьте VPN. Туннель мог сменить номер или остаться недоступным.'
+        fi
+    fi
+}
 trial() {
     local nic endpoint ref token
     nic=$(tunnel) || fail 'Подключите один туннель WireGuard для всего IPv4.'
@@ -68,9 +131,10 @@ trial() {
     previous=$(pfctl -a "$anchor" -sr) || fail 'Невозможно проверить anchor.'
     [[ -z $previous ]] || fail 'Уже есть правила. Ничего не изменено.'
     echo 'Тест на 180 секунд. Закройте рабочие приложения. После теста возможен прямой интернет.'
-    echo 'Подтвердите словом TEST. Запускайте только у самого Mac, не через SSH.'
+    echo 'TEST — только таймер. GUIDE — мастер с запросами HTTPS к Cloudflare (1.1.1.1 и IPv6).'
+    echo 'При сбое защиты Cloudflare может увидеть ваш прямой IP. Запускайте только локально. Enter — отмена.'
     read -r answer
-    [[ $answer == TEST ]] || return 0
+    [[ $answer == TEST || $answer == GUIDE ]] || return 0
     [[ $(tunnel) == "$nic" ]] || fail 'Маршрут изменился.'
     umask 077
     mkdir "$state" || fail 'Сначала выполните off.'
@@ -86,10 +150,15 @@ trial() {
     pfctl -a "$anchor" -f "$state/rules"
     pfctl -a "$anchor" -sr | grep -q 'block drop out quick' || fail 'Правило блокировки не найдено.'
     echo 'Правила загружены. Проверьте соединение по инструкции. Enter завершит тест досрочно.'
-    read -r -t 180 unused || true
+    if [[ $answer == GUIDE ]]; then
+        test_connection
+    else
+        read -r -t 180 unused || true
+    fi
 }
 prepare_anchor() {
     local operation=$1
+    if [[ $operation == prepare ]]; then check_rules "$(tunnel)" || fail 'Правила PF не прошли проверку.'; fi
     [[ -f $conf && ! -L $conf ]] || fail 'Ожидался обычный файл pf.conf.'
     if [[ $operation == prepare ]]; then
         [[ ! -e $backup ]] || fail 'Копия уже существует. Проверьте предыдущую подготовку.'
@@ -129,14 +198,15 @@ main() {
     [[ $(uname -s) == Darwin ]] || fail 'Только macOS.'
     case "${1:-check}" in
         check) diagnose ;;
-        trial|off|prepare|restore)
+        wizard|trial|off|prepare|restore)
             [[ $EUID -eq 0 ]] || fail 'Нужны права администратора.'
             case "$1" in
                 off) release_guard ;;
+                wizard) wizard ;;
                 trial) trial ;;
                 *) prepare_anchor "$1" ;;
             esac ;;
-        *) fail 'check | prepare | trial | off | restore' ;;
+        *) fail 'check | wizard | prepare | trial | off | restore' ;;
     esac
 }
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi

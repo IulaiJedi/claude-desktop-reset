@@ -26,11 +26,15 @@ conf=$tmpdir/pf.conf
 backup=$tmpdir/backup
 state=$tmpdir/state
 one=utun3; two=utun3
+sw_vers() { echo mock; }
 pfctl() {
     echo "$*" >> "$tmpdir/calls"
     case "$*" in
+        "-n -a $anchor -f -")
+            cat > "$tmpdir/input"
+            [[ ${reject:-no} == no ]] ;;
         -nf*) return 0 ;;
-        -sr) echo "anchor \"$anchor\" all" ;;
+        -sr) if [[ -f $backup ]]; then echo "anchor \"$anchor\" all"; fi ;;
         "-a $anchor -sr") if [[ -f $state/loaded ]]; then echo 'block drop out quick all'; fi ;;
         -E) echo "Token : 123" ;;
         "-X 123"|"-a $anchor -F rules"|"-n -a $anchor -f "*|"-a $anchor -f "*) return 0 ;;
@@ -39,9 +43,17 @@ pfctl() {
 }
 printf 'anchor "com.apple/*"\nload anchor "com.apple" from "/etc/pf.anchors/com.apple"\n' > "$conf"
 cp "$conf" "$tmpdir/original"
-( prepare_anchor prepare <<< PREPARE )
+diagnose
+grep -Fq 'on utun3 inet' "$tmpdir/input"
+[[ $(wc -l < "$tmpdir/calls") -eq 1 ]]
+reject=yes
+if ( wizard <<< PREPARE ); then exit 1; fi
+[[ ! -e $backup && ! -d $state ]]
+cmp "$conf" "$tmpdir/original"
+reject=no
+( wizard <<< PREPARE )
 grep -Fq "$anchor" "$conf"
-( trial <<< $'192.0.2.1:51820\nTEST\n' )
+( wizard <<< $'192.0.2.1:51820\nTEST\n' )
 [[ ! -d $state ]]
 grep -Fxq -- "-a $anchor -F rules" "$tmpdir/calls"
 grep -Fxq -- "-X 123" "$tmpdir/calls"
@@ -52,3 +64,20 @@ mv "$tmpdir/expected" "$conf"
 ( prepare_anchor restore <<< RESTORE )
 cmp "$conf" "$tmpdir/original"
 echo 'OK: prepare, trial cleanup, change detection and restore (mock PF)'
+
+# No live HTTP or system route changes.
+nic=utun3
+probe() { [[ $one == utun3 || ${leak:-no} == yes ]]; }
+steps=0
+wait_step() {
+    steps=$((steps+1))
+    if [[ $steps == 1 ]]; then one=en0; two=en0; else one=utun3; two=utun3; fi
+}
+test_connection > "$tmpdir/report"
+grep -q 'без HTTP-ответа' "$tmpdir/report"
+grep -q 'восстановлена' "$tmpdir/report"
+steps=0
+leak=yes
+test_connection > "$tmpdir/report"
+grep -q 'ПРОВАЛ' "$tmpdir/report"
+echo 'OK: simulated tunnel drop, leak detection, reconnect'
