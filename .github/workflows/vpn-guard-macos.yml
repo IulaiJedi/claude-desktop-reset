@@ -15,7 +15,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Test rules and recovery with a mock
-        run: /bin/bash macos/test.sh
+        run: |
+          /bin/bash macos/test.sh
+          /bin/bash macos/test-persistent.sh
       - name: Parse only, never load rules
         shell: /bin/bash {0}
         run: |
@@ -23,6 +25,14 @@ jobs:
           source macos/guard.sh
           rules utun3 192.0.2.10:51820 > "$RUNNER_TEMP/guard.pf"
           sudo /sbin/pfctl -n -a "$anchor" -f "$RUNNER_TEMP/guard.pf"
+          endpoint=192.0.2.10:51820
+          local_ip=10.10.1.3
+          for mode in locked utun4; do
+            live_rules "$mode" > "$RUNNER_TEMP/live.pf"
+            sudo /sbin/pfctl -n -a "$anchor" -f "$RUNNER_TEMP/live.pf"
+          done
+          write_plist > "$RUNNER_TEMP/guard.plist"
+          plutil -lint "$RUNNER_TEMP/guard.plist"
           cp /etc/pf.conf "$RUNNER_TEMP/root.pf"
           printf '\nanchor "%s"\n' "$anchor" >> "$RUNNER_TEMP/root.pf"
           sudo /sbin/pfctl -n -f "$RUNNER_TEMP/root.pf"

@@ -2,22 +2,27 @@
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 cd "$(dirname "$0")" || exit 1
-echo 'VPN Guard • Mac • тестовая сборка'
+if [[ -f '/Applications/VPN Guard.command' ]]; then
+    exec /bin/bash ./Control.command
+fi
+echo 'VPN Guard • Mac • WireGuard • бета'
 echo 'Автоматическая проверка маршрутов и синтаксиса PF без установки'
 ok=no
 if /bin/bash ./guard.sh check; then ok=yes; fi
 echo
 echo 'Enter — закрыть без изменений'
-if [[ $ok == yes ]]; then echo '2 — мастер пробного запуска WireGuard (нужен администратор)'; fi
+if [[ $ok == yes ]]; then echo '1 — установить постоянную защиту (нужен администратор)'; echo '2 — мастер пробного запуска WireGuard (нужен администратор)'; fi
 echo '3 — снять пробные правила'
 echo '5 — восстановить исходный pf.conf'
 read -r action
 case "$action" in
+    1) [[ $ok == yes ]] || exit 1
+       sudo /bin/bash ./guard.sh install ;;
     2) [[ $ok == yes ]] || exit 1
        sudo /bin/bash ./guard.sh wizard ;;
     3) sudo /bin/bash ./guard.sh off ;;
     5) sudo /bin/bash ./guard.sh restore ;;
-    1|'') exit 0 ;;
+    '') exit 0 ;;
     *) exit 1 ;;
 esac
 rc=$?

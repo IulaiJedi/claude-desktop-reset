@@ -3,6 +3,8 @@
 set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH LC_ALL=C
+source_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+source "$source_dir/persistent.sh"
 anchor=org.claudereset.vpnguard
 state=/var/run/org.claudereset.vpnguard
 conf=/etc/pf.conf
@@ -113,8 +115,13 @@ test_connection() {
     echo 'Снова подключите WireGuard, затем введите 1 и нажмите Enter для проверки восстановления.'
     if wait_step; then
         current=$(tunnel) || current=''
-        if [[ $current == "$nic" ]] && probe 4; then
-            echo 'Связь через прежний туннель восстановлена.'
+        if [[ -f $home/profile ]]; then
+            sleep 3
+            current=$(profile_iface) || current=''
+            nic=$current
+        fi
+        if [[ -n $current && $current == "$nic" ]] && probe 4; then
+            echo 'Связь через VPN восстановлена.'
         else
             echo 'Проверьте VPN. Туннель мог сменить номер или остаться недоступным.'
         fi
@@ -168,9 +175,11 @@ prepare_anchor() {
              /^(scrub-anchor|nat-anchor|rdr-anchor|dummynet-anchor|anchor)[[:space:]]+"com[.]apple\/[*]"[[:space:]]*$/ {if($1=="anchor") seen=1; next}
              /^load[[:space:]]+anchor[[:space:]]+"com[.]apple"[[:space:]]+from[[:space:]]+"\/etc\/pf.anchors\/com[.]apple"[[:space:]]*$/ {next}
              {exit 1} END {if(!seen) exit 1}' "$conf" || fail 'Нестандартный pf.conf. Остановлено без изменений.'
+        if [[ ${2:-} != confirmed ]]; then
         echo 'Добавить пустой anchor в /etc/pf.conf? Для отмены нажмите Enter. Для продолжения введите PREPARE.'
         read -r answer
         [[ $answer == PREPARE ]] || return 0
+        fi
     else
         [[ ! -d $state && -f $backup && ! -L $backup ]] || fail 'Сначала завершите тест. Для восстановления нужна копия.'
         { cat "$backup"; printf '\nanchor "%s"\n' "$anchor"; } | cmp -s - "$conf" || fail 'pf.conf изменился. Автоматическое восстановление отменено.'
@@ -198,7 +207,17 @@ main() {
     [[ $(uname -s) == Darwin ]] || fail 'Только macOS.'
     case "${1:-check}" in
         check) diagnose ;;
+        install|uninstall|status|verify|serve)
+            [[ $EUID -eq 0 ]] || fail 'Нужны права администратора.'
+            case "$1" in
+                install) install_live ;;
+                uninstall) uninstall_live ;;
+                status) status_live ;;
+                verify) verify_live ;;
+                serve) serve ;;
+            esac ;;
         wizard|trial|off|prepare|restore)
+            [[ ! -e $home ]] || fail 'Постоянный режим уже установлен. Откройте VPN Guard.command в Программах.'
             [[ $EUID -eq 0 ]] || fail 'Нужны права администратора.'
             case "$1" in
                 off) release_guard ;;
@@ -206,7 +225,7 @@ main() {
                 trial) trial ;;
                 *) prepare_anchor "$1" ;;
             esac ;;
-        *) fail 'check | wizard | prepare | trial | off | restore' ;;
+        *) fail 'check | install | status | verify | uninstall | wizard | prepare | trial | off | restore' ;;
     esac
 }
 if [[ ${BASH_SOURCE[0]} == "$0" ]]; then main "$@"; fi
